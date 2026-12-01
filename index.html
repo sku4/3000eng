@@ -150,6 +150,15 @@
       color: #6c757d; background: transparent;
     }
     .search-clear:hover { color: #000; }
+    .search-toggle {
+      flex: 0 0 auto; border: 0; padding: 0; line-height: 1;
+      color: #6c757d; background: transparent;
+      margin-right: .35rem;
+      transition: color .15s ease;
+    }
+    .search-toggle:hover { color: #000; }
+    .search-toggle.active { color: var(--bs-primary, #0d6efd); }
+    .search-words .search-tran { color: #495057; font-weight: 400; }
 
     /* Высота одной строки результата с хлебной крошкой:
        .search-item padding (.4+.4=.8) + crumb line (.72*1.3=.936) + crumb margin (.15)
@@ -202,6 +211,7 @@
 
     <div class="search-bar" id="searchBar">
       <input type="search" id="searchInput" placeholder="Search words…" autocomplete="off" spellcheck="false" aria-label="Search words">
+      <button class="search-toggle" id="searchToggle" type="button" aria-label="Show translations in results" aria-pressed="false" title="Show translations in results"><i class="bi bi-eye"></i></button>
       <button class="search-clear" id="searchClear" type="button" aria-label="Clear"><i class="bi bi-x-lg"></i></button>
       <ul class="search-results" id="searchResults" role="listbox"></ul>
     </div>
@@ -289,7 +299,7 @@
   'use strict';
 
   const LS_KEY = 'dict_trainer_v1';
-  const DEFAULTS = { dir: 'en-ru', secFrom: 0, secTo: 9999 };
+  const DEFAULTS = { dir: 'en-ru', secFrom: 0, secTo: 9999, showTran: false };
 
   // --- Состояние ---
   let DATA = null;          // весь dictionary.json
@@ -318,6 +328,7 @@
   const searchBar  = $('searchBar');
   const searchInput= $('searchInput');
   const searchClear= $('searchClear');
+  const searchToggle= $('searchToggle');
   const searchResults = $('searchResults');
 
   // ---------- Загрузка данных ----------
@@ -461,6 +472,31 @@
     return scored.slice(0, 15);
   }
 
+  // Совпадение одной записи: {score, field} или null.
+  function matchEntry(entry, q) {
+    const sr = scoreField(entry.ru, q);
+    const se = scoreField(entry.en, q);
+    const best = Math.max(sr, se);
+    if (best <= 0) return null;
+    return { score: best, field: sr >= se ? 'ru' : 'en' };
+  }
+
+  // Развёрнутый режим (кнопка-глаз нажата): все совпавшие записи без дедупа
+  // одинаковых слов внутри подраздела (напр. «изгнать» → expel и drive out),
+  // каждую — с переводом рядом.
+  function searchEntriesAll(qRaw) {
+    const q = qRaw.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const scored = [];
+    for (const r of SEARCH_IDX) {
+      const m = matchEntry(r.entry, q);
+      if (!m) continue;
+      scored.push({ r, score: m.score, field: m.field });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 15);
+  }
+
   // Подсветка первого вхождения подстроки (уже экранированный HTML).
   function highlight(text, qRaw) {
     const s = escapeHtml(text || '');
@@ -476,6 +512,12 @@
   }
 
   function renderResults(qRaw) {
+    if (settings.showTran) renderResultsFull(qRaw);
+    else renderResultsCompact(qRaw);
+  }
+
+  // Компактный режим (кнопка-глаз отжата): только совпавшее слово, без перевода.
+  function renderResultsCompact(qRaw) {
     const q = qRaw.trim();
     const results = searchEntries(q);
     if (!results.length) {
@@ -506,6 +548,44 @@
       const word = highlight(entry[item.field], q);
       html += `<li class="search-item" data-i="${i}" role="option">${crumb}` +
               `<div class="search-words"><span class="word">${word}</span></div></li>`;
+    });
+    searchResults.innerHTML = html;
+    searchResults.classList.add('open');
+  }
+
+  // Развёрнутый режим (кнопка-глаз нажата): все совпавшие записи + перевод.
+  function renderResultsFull(qRaw) {
+    const q = qRaw.trim();
+    const results = searchEntriesAll(q);
+    if (!results.length) {
+      lastResults = [];
+      searchResults.innerHTML = '<li class="search-empty">Nothing found</li>';
+      searchResults.classList.add('open');
+      return;
+    }
+    lastResults = results;
+    let prevGIdx = null;
+    let html = '';
+    results.forEach((item, i) => {
+      const sub = item.r.sub;
+      const entry = item.r.entry;
+      const showCrumb = sub.gIdx !== prevGIdx;
+      prevGIdx = sub.gIdx;
+      let crumb = '';
+      if (showCrumb) {
+        const abbr = THEME_ABBR[sub.themeRu] || sub.themeRu;
+        const sec = escapeHtml(sub.secRu || '');
+        const num = sub.number ? sub.number + '. ' : '';
+        const subName = sub.subsection && sub.subsection.ru
+          ? `${num}${escapeHtml(sub.subsection.ru)}` : '';
+        crumb = `<div class="search-crumb">${abbr}<span class="crumb-sep">›</span>${sec}${subName ? '<span class="crumb-sep">›</span>' + subName : ''}</div>`;
+      }
+      const tranField = item.field === 'ru' ? 'en' : 'ru';
+      const word = highlight(entry[item.field], q);
+      const tran = escapeHtml(entry[tranField] || '');
+      html += `<li class="search-item" data-i="${i}" role="option">${crumb}` +
+              `<div class="search-words"><span class="word">${word}</span> ` +
+              `<span class="search-tran">${tran}</span></div></li>`;
     });
     searchResults.innerHTML = html;
     searchResults.classList.add('open');
@@ -578,6 +658,20 @@
       searchInput.focus();
     });
 
+    // Кнопка-глаз: показывать перевод и все слова подраздела в выдаче.
+    searchToggle.addEventListener('click', () => {
+      settings.showTran = !settings.showTran;
+      saveSettings();
+      applySearchToggleUI();
+      // Выдача меняется → перезапускаем поиск.
+      const v = searchInput.value;
+      if (v.trim().length >= 2) renderResults(v);
+      else { searchResults.classList.remove('open'); searchResults.innerHTML = ''; }
+      // Возвращаем фокус в инпут, иначе blur-слушатель инпута не сработает
+      // при клике вне поиска и выдача не закроется.
+      searchInput.focus();
+    });
+
     // mousedown предотвращает потерю фокуса инпутом → клик успевает сработать
     searchResults.addEventListener('mousedown', (ev) => {
       if (ev.target.closest('.search-item')) ev.preventDefault();
@@ -601,6 +695,14 @@
       $('tab-ru-en').classList.add('active');
       $('tab-en-ru').classList.remove('active');
     }
+  }
+
+  // Синхронизирует вид кнопки-глаза с settings.showTran.
+  function applySearchToggleUI() {
+    const on = !!settings.showTran;
+    searchToggle.classList.toggle('active', on);
+    searchToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+    searchToggle.querySelector('i').className = on ? 'bi bi-eye-fill' : 'bi bi-eye';
   }
 
   // Размещение блока транскрипции: EN→RU — над кнопками (после слова-вопроса),
@@ -742,6 +844,7 @@
 
   function applySettingsToUI() {
     applyDirectionUI();
+    applySearchToggleUI();
     const max = SUBSECTIONS.length - 1;
     settings.secFrom = clampInt(settings.secFrom, 0, max);
     settings.secTo   = clampInt(settings.secTo,   0, max);
@@ -762,6 +865,10 @@
     saveSettings();
     applyDirectionUI();
     if (current) showCurrent();
+    // При открытом развёрнутом поиске перевод меняет сторону — перерисуем.
+    if (settings.showTran && topbar.classList.contains('search-open') && searchInput.value.trim().length >= 2) {
+      renderResults(searchInput.value);
+    }
   }
 
   function onRangeChange() {
